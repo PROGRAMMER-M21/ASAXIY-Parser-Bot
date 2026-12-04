@@ -1,0 +1,217 @@
+1. config.py
+
+
+
+import os  # Operatsion sistema bilan ishlash (muhit o'zgaruvchilarini o'qish) modulini import qilish
+from dotenv import load_dotenv  # .env faylidagi ma'lumotlarni muhitga yuklash uchun funksiya import qilish
+
+load_dotenv()  # .env faylidagi o'zgaruvchilarni (TOKEN, BASE_URL) dastur xotirasiga yuklash
+
+BOT_TOKEN = os.getenv("BOT_TOKEN")  # .env faylidan BOT_TOKEN qiymatini olish
+BASE_URL = os.getenv("BASE_URL", "https://asaxiy.uz")  # .env faylidan BASE_URL ni olish (topilmasa standart qiymat ishlatish)
+
+# Bot menyusida chiqadigan kategoriyalar va ularga mos sayt bo'limlari (slug) lug'ati
+CATEGORIES = {
+    "Telefonlar": "/uz/product/telefony-i-gadgety/telefony",  # Telefonlar bo'limi manzili
+    "Noutbuklar": "/uz/product/kompyutery-i-orgtehnika/noutbuki",  # Noutbuklar bo'limi manzili
+    "Kitoblar": "/uz/product/knigi",  # Kitoblar bo'limi manzili
+    "Televizorlar": "/uz/product/televizory-video-i-audio/televizory",  # Televizorlar bo'limi manzili
+}
+
+# Saytga so'rov yuborganda o'zimizni oddiy brauzer kabi ko'rsatish uchun sarlavha (User-Agent)
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+}
+
+
+2.parser.py
+import requests  # Saytga HTTP so'rovlar yuborish uchun kutubxonani import qilish
+from bs4 import BeautifulSoup  # HTML kodlarni tahlil qilish (parsing) uchun BeautifulSoup modulini import qilish
+from config import BASE_URL, HEADERS  # Boshlang'ich URL va brauzer sarlavhasini config faylidan import qilish
+
+def parse_asaxiy(category_path: str) -> list[dict]:
+    """Berilgan kategoriya manzili bo'yicha Asaxiy.uz saytidan mahsulotlarni yig'ib beruvchi funksiya"""
+    
+    # Kategoriya manzili to'liq URL bo'lmasa, uni BASE_URL bilan ulash
+    url = f"{BASE_URL}{category_path}" if category_path.startswith("/") else category_path
+    
+    try:
+        # Saytga GET so'rovini yuborish (timeout 10 soniya etib belgilangan)
+        response = requests.get(url, headers=HEADERS, timeout=10)
+        
+        # Agar sayt 200 (OK) javobini qaytarmasa, xatolik haqida xabar berish va bo'sh ro'yxat qaytarish
+        if response.status_code != 200:
+            print(f"Xatolik: Status code {response.status_code}")  # Konsolga xato kodini chiqarish
+            return []  # Natija topilmadi deb bo'sh ro'yxat qaytarish
+            
+    except Exception as e:
+        # Ulanishda uzilish yoki boshqa muammo bo me'yoriy ravishda ushlab qolish
+        print(f"Ulanishda xatolik yuz berdi: {e}")  # Xatoni konsolga yozish
+        return []  # Bo'sh ro'yxat qaytarish
+
+    # Kelgan HTML kodni BeautifulSoup yordamida tahlil qilish uchun tayyorlash
+    soup = BeautifulSoup(response.text, "html.parser")
+    products = []  # Yig'iladigan mahsulotlar lug'atlarini saqlash uchun bo'sh ro'yxat
+    
+    # HTML ichidan mahsulot kartalarini qidirib topish (bir nechta variant bo'yicha)
+    cards = soup.select(".custom-col") or soup.find_all("div", class_="product__item")
+
+    # Topilgan kartalarning faqat dastlabki 10 tasini ko'rib chiqish
+    for card in cards[:10]:
+        try:
+            # Mahsulot nomini tutgan elementni topish
+            title_element = card.select_one(".product__item-title") or card.select_one("h5") or card.select_one("a")
+            # Element ichidagi matnni tozalab olish (element topilmasa standart matn qo'yish)
+            title = title_element.get_text(strip=True) if title_element else "Noma'lum mahsulot"
+            
+            # Mahsulotning ichki sahifasiga olib boruvchi havolani topish
+            link_element = card.find("a", href=True)
+            # Havolani to'liq URL ko'rinishiga keltirish
+            link = f"{BASE_URL}{link_element['href']}" if link_element else BASE_URL
+
+            # Mahsulot rasmini topish
+            img_element = card.find("img")
+            image = ""  # Rasm uchun bo'sh o'zgaruvchi
+            
+            if img_element:
+                # Rasm linkini turli atributlardan qidirish (lazy-loading uchun data-src ham tekshiriladi)
+                image = img_element.get("data-src") or img_element.get("src") or ""
+                # Agar rasm manzili nisbiy bo'lsa, to'liq domen nomini qo'shib qo'yish
+                if image and not image.startswith("http"):
+                    image = f"{BASE_URL}{image}"
+
+            # Mahsulot narxini ko'rsatuvchi elementni topish
+            price_element = card.select_one(".product__item-price") or card.select_one(".price")
+            # Narx matnini tozalab olish
+            price = price_element.get_text(strip=True) if price_element else "Ko'rsatilmagan"
+
+            # Muddatli to'lov ma'lumotini topish
+            installment_element = card.select_one(".installment-price") or card.select_one(".product__item-installment")
+            # Muddatli to'lov matnini olish
+            installment = installment_element.get_text(strip=True) if installment_element else "Mavjud emas"
+
+            # Barcha toplanib tayyorlangan ma'lumotlarni bitta lug'atga joylab, ro'yxatga qo'shish
+            products.append({
+                "title": title,          # Mahsulot nomi
+                "price": price,          # Narxi
+                "installment": installment,  # Muddatli to'lov narxi
+                "link": link,            # Saytdagi havolasi
+                "image": image           # Rasm havolasi
+            })
+            
+        except Exception:
+            # Birorta mahsulotni parsing qilishda xato bo'lsa, dastur to'xtab qolmasdan keyingisiga o'tadi
+            continue
+
+    return products  # Tayyor bo'lgan 10 ta mahsulot ro'yxatini qaytarish
+3. main. py
+import asyncio  # Asinxron kodlarni ishga tushirish uchun standart kutubxona
+import logging  # Bot ish jarayonini konsolda kuzatib borish (loglar) uchun kutubxona
+from aiogram import Bot, Dispatcher, F, types  # aiogram sinflari va filtrlarini import qilish
+from aiogram.filters import Command  # Komandalarni ushlab qoluvchi filtrni import qilish
+from aiogram.enums import ParseMode  # Matnlarni formatlash turlarini import qilish
+
+from config import BOT_TOKEN, CATEGORIES  # Token va kategoriyalar sozlamalarini olish
+from keyboards import get_categories_keyboard  # Tugmalarni yaratuvchi funksiyani olish
+from parser import parse_asaxiy  # Saytni parse qiluvchi funksiyani import qilish
+
+# Konsolda axborot loglarini ko'rsatish rejimini yoqish
+logging.basicConfig(level=logging.INFO)
+
+# Agar BOT_TOKEN belgilanmagan bo'lsa, dasturni xatolik bilan to'xtatish
+if not BOT_TOKEN:
+    raise ValueError("BOT_TOKEN topilmadi! .env faylingizni tekshiring.")
+
+bot = Bot(token=BOT_TOKEN)  # Bot obyektini yaratish va token bilan bog'lash
+dp = Dispatcher()  # Hodisalarni (xabarlarni) boshqaruvchi Dispatcher obyektini yaratish
+
+
+@dp.message(Command("start"))  # /start komandasi kelganda ishlovchi handler
+async def start_handler(message: types.Message):
+    """Foydalanuvchini kutib oluvchi va tugmalarni chiqaruvchi funksiya"""
+    user_name = message.from_user.first_name  # Foydalanuvchining ismini olish
+    
+    # Salomlashuv matnini shakllantirish
+    text = (
+        f"Assalomu alaykum, {user_name}!\n\n"
+        f"**Asaxiy Parser Bot**iga xush kelibsiz.\n"
+        f"Kerakli kategoriyani tanlang:"
+    )
+    
+    # Javob xabarini va kategoriya tugmalarini yuborish
+    await message.answer(
+        text=text,
+        parse_mode=ParseMode.MARKDOWN,  # Matnni Markdown formatida chiqarish
+        reply_markup=get_categories_keyboard()  # Tugmalarni biriktirish
+    )
+
+
+@dp.message(F.text.in_(CATEGORIES.keys()))  # Matn CATEGORIES kalitlaridan biriga mos kelsa ishlovchi handler
+async def category_handler(message: types.Message):
+    """Tanlangan kategoriya bo'yicha mahsulotlarni yuboruvchi handler"""
+    category_name = message.text  # Foydalanuvchi bosgan kategoriya nomini olish
+    category_path = CATEGORIES[category_name]  # Nomga mos keluvchi URL yo'lini olish
+    
+    # Yuklanayotgani haqida vaqtinchalik xabar yuborish
+    status_msg = await message.answer(f"⏳ *{category_name}* bo'limidan ma'lumotlar yuklanmoqda...", parse_mode=ParseMode.MARKDOWN)
+    
+    # Bot qotib qolmasligi uchun og'ir parsing funksiyasini alohida oqimda (thread) ishga tushirish
+    products = await asyncio.to_thread(parse_asaxiy, category_path)
+    
+    # Yuklanmoqda xabarini o'chirib tashlash
+    await status_msg.delete()
+
+    # Agar hech qanday mahsulot topilmasa, bu haqda xabar berish
+    if not products:
+        await message.answer("⚠️ Mahsulotlar topilmadi yoki ulanishda xatolik yuz berdi.")
+        return
+
+    # Topilgan har bir mahsulotni ketma-ket Telegramga yuborish
+    for item in products:
+        # Mahsulot ma'lumotlari matnini tayyorlash
+        caption = (
+            f"📦 **{item['title']}**\n\n"
+            f"💰 **Narxi:** {item['price']}\n"
+            f"💳 **Muddatli to'lov:** {item['installment']}\n\n"
+            f"🔗 [Mahsulotga o'tish]({item['link']})"
+        )
+        
+        # Agar mahsulot rasmi mavjud bo'lsa, rasm bilan birga yuborish
+        if item["image"]:
+            try:
+                await message.answer_photo(
+                    photo=item["image"],  # Rasm URL manzili
+                    caption=caption,  # Rasm ostidagi matn
+                    parse_mode=ParseMode.MARKDOWN  # Formatlash turi
+                )
+                await asyncio.sleep(0.3)  # Telegram spam chekloviga (rate-limit) tushmaslik uchun ozgina kutish
+                continue  # Rasm muvaffaqiyatli yuborilsa, keyingi mahsulotga o'tish
+            except Exception:
+                # Agar rasm yuklashda xatolik bo'lsa, kod to'xtamaydi va faqat matn ko'rinishida yuboriladi
+                pass
+
+        # Rasm bo'lmaganda yoki xatolik yuz berganda faqat matnning o'zini yuborish
+        await message.answer(
+            text=caption,
+            parse_mode=ParseMode.MARKDOWN,
+            disable_web_page_preview=False  # Link preview ko'rinishini yoqib qo'yish
+        )
+        await asyncio.sleep(0.3)  # Keyingi xabar oldidan kutish
+
+
+@dp.message()  # Menyuda yo'q har qanday boshqa matn kiritilganda ishlovchi handler
+async def unknown_message_handler(message: types.Message):
+    """Noma'lum xabarlar uchun ogohlantirish funksiyasi"""
+    await message.answer(
+        "Iltimos, pastdagi menyudan keltirilgan kategoriyalardan birini tanlang!",
+        reply_markup=get_categories_keyboard()  # Qaytadan tugmalarni ko'rsatish
+    )
+
+
+async def main():
+    """Botni ishga tushiruvchi asosiy asinxron funksiya"""
+    print("Bot ishga tushdi...")  # Konsolda bot ishga tushganini bildirish
+    await dp.start_polling(bot)  # Telegram serveridan yangi xabarlarni doimiy ravishda eshitib turish (polling)
+
+if __name__ == "__main__":
+    asyncio.run(main())  # Asosiy funksiyani asinxron siklda ishga tushirish
